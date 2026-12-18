@@ -29,6 +29,9 @@ case "${TARGET}" in
   loongarch64-unknown-linux-musl)
     arch="loongarch64"
     ;;
+  riscv64gc-unknown-linux-musl)
+    arch="riscv64"
+    ;;
   *)
     echo "Unexpected musl target: ${TARGET}" >&2
     exit 1
@@ -44,7 +47,7 @@ libcap_debian_url="https://deb.debian.org/debian/pool/main/libc/libcap2/libcap2_
 # Use the musl toolchain as the Rust linker to avoid Zig injecting its own CRT.
 if command -v "${arch}-linux-musl-gcc" >/dev/null; then
   musl_linker="$(command -v "${arch}-linux-musl-gcc")"
-elif command -v musl-gcc >/dev/null; then
+elif [[ "$(uname -m)" == "${arch}" ]] && command -v musl-gcc >/dev/null; then
   musl_linker="$(command -v musl-gcc)"
 else
   echo "musl gcc not found after install; arch=${arch}" >&2
@@ -59,7 +62,7 @@ if [[ "${arch}" == "x86_64" ]]; then
 fi
 OPENSSL_CC="${native_cc}" bash "$(dirname "${BASH_SOURCE[0]}")/install-musl-openssl.sh"
 
-zig_target="${TARGET/-unknown-linux-musl/-linux-musl}"
+zig_target="${arch}-linux-musl"
 runner_temp="${RUNNER_TEMP:-/tmp}"
 tool_root="${runner_temp}/codex-musl-tools-${TARGET}"
 mkdir -p "${tool_root}"
@@ -80,10 +83,15 @@ if [[ ! -f "${libcap_prefix}/lib/libcap.a" ]]; then
 
   tar -xJf "${libcap_tarball}" -C "${libcap_src_root}"
   libcap_source_dir="${libcap_src_root}/libcap-${libcap_version}"
+  libcap_make_args=()
+  if [[ "${TARGET}" == riscv64gc-unknown-linux-musl ]]; then
+    libcap_make_args+=(BUILD_CC=cc SHARED=no libcap.a)
+  fi
   make -C "${libcap_source_dir}/libcap" -j"$(nproc)" \
     CC="${native_cc}" \
     AR=ar \
-    RANLIB=ranlib
+    RANLIB=ranlib \
+    "${libcap_make_args[@]}"
 
   cp "${libcap_source_dir}/libcap/libcap.a" "${libcap_prefix}/lib/libcap.a"
   cp "${libcap_source_dir}/libcap/include/uapi/linux/capability.h" "${libcap_prefix}/include/linux/capability.h"
