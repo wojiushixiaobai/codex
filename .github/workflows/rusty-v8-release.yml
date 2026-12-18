@@ -99,28 +99,28 @@ jobs:
             target: aarch64-unknown-linux-gnu
             v8_cpu: arm64
             variant: ptrcomp-sandbox
-          - runner: macos-15-xlarge
+          - runner: macos-15-intel
             bazel_config: ci-macos
             platform: macos_amd64
             sandbox: false
             target: x86_64-apple-darwin
             v8_cpu: x64
             variant: release
-          - runner: macos-15-xlarge
+          - runner: macos-15-intel
             bazel_config: ci-macos
             platform: macos_amd64
             sandbox: true
             target: x86_64-apple-darwin
             v8_cpu: x64
             variant: ptrcomp-sandbox
-          - runner: macos-15-xlarge
+          - runner: macos-15
             bazel_config: ci-macos
             platform: macos_arm64
             sandbox: false
             target: aarch64-apple-darwin
             v8_cpu: arm64
             variant: release
-          - runner: macos-15-xlarge
+          - runner: macos-15
             bazel_config: ci-macos
             platform: macos_arm64
             sandbox: true
@@ -156,10 +156,88 @@ jobs:
             v8_cpu: arm64
             variant: ptrcomp-sandbox
 
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: linux_loongarch64
+            sandbox: false
+            target: loongarch64-unknown-linux-gnu
+            v8_cpu: loong64
+            variant: release
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: linux_loongarch64
+            sandbox: true
+            target: loongarch64-unknown-linux-gnu
+            v8_cpu: loong64
+            variant: ptrcomp-sandbox
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: linux_loongarch64_musl
+            sandbox: false
+            target: loongarch64-unknown-linux-musl
+            v8_cpu: loong64
+            variant: release
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: linux_loongarch64_musl
+            sandbox: true
+            target: loongarch64-unknown-linux-musl
+            v8_cpu: loong64
+            variant: ptrcomp-sandbox
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: "//third_party/v8:linux_riscv64_gnu_v8"
+            sandbox: false
+            target: riscv64gc-unknown-linux-gnu
+            v8_cpu: riscv64
+            variant: release
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: "//third_party/v8:linux_riscv64_gnu_v8"
+            sandbox: true
+            target: riscv64gc-unknown-linux-gnu
+            v8_cpu: riscv64
+            variant: ptrcomp-sandbox
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: linux_riscv64_musl
+            sandbox: false
+            target: riscv64gc-unknown-linux-musl
+            v8_cpu: riscv64
+            variant: release
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: linux_riscv64_musl
+            sandbox: true
+            target: riscv64gc-unknown-linux-musl
+            v8_cpu: riscv64
+            variant: ptrcomp-sandbox
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: linux_s390x
+            sandbox: false
+            target: s390x-unknown-linux-gnu
+            v8_cpu: s390x
+            variant: release
+          - runner: ubuntu-24.04
+            bazel_config: ci-v8
+            platform: linux_s390x_musl
+            sandbox: false
+            target: s390x-unknown-linux-musl
+            v8_cpu: s390x
+            variant: release
+
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      - name: Install QEMU for the big-endian snapshot tool
+        if: matrix.v8_cpu == 's390x'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          test -x /usr/bin/qemu-s390x-static
 
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel-ci
@@ -194,11 +272,17 @@ jobs:
           fi
           pair_target="//third_party/v8:rusty_v8_${pair_kind}_${target_suffix}"
 
+          bazel_platform="${PLATFORM}"
+          case "${bazel_platform}" in
+            @*|//* ) ;;
+            *) bazel_platform="@llvm//platforms:${bazel_platform}" ;;
+          esac
+
           bazel_args=(
             build
             -c
             opt
-            "--platforms=@llvm//platforms:${PLATFORM}"
+            "--platforms=${bazel_platform}"
             --config=rusty-v8-upstream-libcxx
             "--config=v8-target-${V8_CPU}"
             "${pair_target}"
@@ -278,6 +362,38 @@ jobs:
             RUSTY_V8_SRC_BINDING_PATH="${GITHUB_WORKSPACE}/${binding}" \
             cargo "${cargo_args[@]}"
           )
+
+      - name: Verify archive architecture and checksums
+        if: matrix.v8_cpu == 'loong64' || matrix.v8_cpu == 'riscv64' || matrix.v8_cpu == 's390x'
+        env:
+          TARGET: ${{ matrix.target }}
+          V8_CPU: ${{ matrix.v8_cpu }}
+          LC_ALL: C
+        shell: bash
+        run: |
+          set -euo pipefail
+          endian=little
+          case "$V8_CPU" in
+            loong64) machine=LoongArch ;;
+            riscv64) machine=RISC-V ;;
+            s390x) machine="IBM S/390"; endian=big ;;
+          esac
+          cd "dist/${TARGET}"
+          sha256sum --check --strict ./*.sha256
+          test -s ./src_binding_*.rs
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          gzip -dc ./librusty_v8_*.a.gz > "$tmp"
+          readelf -h "$tmp" | awk -v machine="$machine" -v endian="$endian" '
+            /^[[:space:]]*Class:/ { classes++; if ($NF != "ELF64") bad = 1 }
+            /^[[:space:]]*Data:/ { data++; if ($0 !~ (endian " endian")) bad = 1 }
+            /^[[:space:]]*Machine:/ {
+              sub(/^[[:space:]]*Machine:[[:space:]]*/, "")
+              machines++
+              if ($0 != machine) bad = 1
+            }
+            END { exit !(machines && machines == classes && machines == data && !bad) }
+          '
 
       - name: Upload staged artifacts
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
@@ -458,7 +574,7 @@ jobs:
 
           if is_draft="$(gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
             if [[ "${is_draft}" != "true" ]]; then
-              echo "Refusing to replace existing published release ${RELEASE_TAG}." >&2
+              echo "Refusing to replace existing release ${RELEASE_TAG}." >&2
               exit 1
             fi
 
